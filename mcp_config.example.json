@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "finalsolu-exam-builder": {
+      "command": "python",
+      "args": [
+        "/ABSOLUTE/PATH/TO/FinalSolu-Exam/core/exam_tool.py",
+        "--mcp"
+      ],
+      "env": {
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "FINALSOLU_WORKSPACE_ROOT": "/ABSOLUTE/PATH/TO/FinalSolu-Exam"
+      }
+    }
+  }
+}

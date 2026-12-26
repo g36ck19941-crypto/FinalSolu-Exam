@@ -1,0 +1,25 @@
+# Generated build outputs & local demo files
+dist/
+*.pyc
+__pycache__/
+.pytest_cache/
+
+# Machine-specific absolute paths (auto-generated locally by setup.py)
+mcp_config.json
+adapters/dsh/cordis.patch.yml
+
+# User-dropped private course materials (keep only folder instruction files)
+重点/*
+!重点/_说明_把重点或大纲放这里.txt
+知识点/*
+!知识点/_说明_把完整课件或知识点放这里.txt
+
+# Local generated course data & HTML outputs
+course_data.json
+*_期末复习软件.html
+
+# OS / Editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

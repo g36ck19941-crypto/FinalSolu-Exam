@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="badgeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+  <!-- 10% safe margin baked in -->
+  <rect x="26" y="26" width="204" height="204" rx="44" fill="url(#bgGrad)"/>
+  <!-- Open book / knowledge map card -->
+  <path d="M68 88 C68 78 76 72 86 72 L122 72 L122 174 L86 174 C76 174 68 168 68 158 Z" fill="#FFFFFF" fill-opacity="0.95"/>
+  <path d="M188 88 C188 78 180 72 170 72 L134 72 L134 174 L170 174 C180 174 188 168 188 158 Z" fill="#FFFFFF" fill-opacity="0.88"/>
+  <!-- Left page: mindmap nodes -->
+  <circle cx="88" cy="102" r="6" fill="#4F46E5"/>
+  <circle cx="108" cy="122" r="5" fill="#0EA5E9"/>
+  <circle cx="88" cy="144" r="5" fill="#10B981"/>
+  <path d="M93 106 L104 118 M104 126 L92 140" stroke="#6366F1" stroke-width="3.5" stroke-linecap="round"/>
+  <!-- Right page: quiz lines -->
+  <rect x="145" y="96" width="30" height="6" rx="3" fill="#4F46E5" fill-opacity="0.75"/>
+  <rect x="145" y="114" width="24" height="6" rx="3" fill="#0EA5E9" fill-opacity="0.75"/>
+  <rect x="145" y="132" width="28" height="6" rx="3" fill="#4F46E5" fill-opacity="0.5"/>
+  <rect x="145" y="150" width="20" height="6" rx="3" fill="#0EA5E9" fill-opacity="0.5"/>
+  <!-- Mastery check badge -->
+  <circle cx="182" cy="176" r="28" fill="url(#badgeGrad)" stroke="#FFFFFF" stroke-width="6"/>
+  <path d="M170 176 L178 184 L195 167" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
