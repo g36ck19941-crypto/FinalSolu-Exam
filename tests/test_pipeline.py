@@ -511,6 +511,7 @@ def test_mcp_stdio_server() -> None:
         assert set(tool_names) == {
             "scan_input_folders", "init_course", "upsert_chapter",
             "append_questions", "get_status", "validate_and_build",
+            "analyze_study_feedback",
         }
 
         # Verify outline_only mode & new status counters in MCP init_course
@@ -554,6 +555,26 @@ def test_mcp_stdio_server() -> None:
         b_payload = json.loads(r_b["result"]["content"][0]["text"])
         assert b_payload["ok"] is True
         assert Path(out_html).is_file()
+
+        # Verify analyze_study_feedback over MCP
+        import base64 as _b64
+        sample_state = {
+            "selfMastered": {"ch1-t1-p1": True},
+            "quizStats": {"mq01": {"attempts": 2, "bestScore": 0, "lastScore": 0}},
+            "wrongIds": {"mq01": True},
+            "weights": {"self": 40, "quiz": 60},
+        }
+        sync_b64 = _b64.b64encode(json.dumps(sample_state, ensure_ascii=False).encode("utf-8")).decode("ascii")
+        r_fb = rpc_ndjson({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {"name": "analyze_study_feedback", "arguments": {"data_file": data_file, "sync_code": f"诊断报告\nSYNC_CODE: {sync_b64}"}},
+        })
+        assert not r_fb["result"]["isError"]
+        fb_payload = json.loads(r_fb["result"]["content"][0]["text"])
+        assert fb_payload["ok"] is True
+        assert len(fb_payload["false_confidence_traps"]) >= 1
+        assert fb_payload["false_confidence_traps"][0]["kp_id"] == "ch1-t1-p1"
+        assert fb_payload["overall_summary"]["wrong_question_count"] == 1
 
         proc.stdin.close()
         proc.wait(timeout=5)
@@ -738,6 +759,156 @@ console.log('NODE_RUNTIME_MATH_AND_SVG_OK');
     print("[PASS] 6/6 Textbook formula typesetter (P(c)=N_c/N_total, stacked limits) & zero-overlap SVG layout")
 
 
+def test_code_blocks_subheads_and_print_css() -> None:
+    """Verify fenced code blocks, indentation preservation, snake_case safety, subheads, and A4 print CSS."""
+    html = (ROOT / "core" / "app_template.html").read_text(encoding="utf-8")
+    for token in (
+        "@media print",
+        'id="printBtn"',
+        ".rt-code-wrap",
+        ".rt-code-block",
+        ".rt-subhead",
+        ".answer-body",
+        ".answer-explain-box",
+    ):
+        assert token in html, f"Missing expected core template feature: {token}"
+    assert re.search(r"\.point-content\s*\{[^}]*white-space:\s*pre-wrap", html), (
+        ".point-content must preserve indentation via white-space: pre-wrap"
+    )
+
+    m_math = re.search(r"const LATEX_SYMBOLS[\s\S]*?function renderRichText[\s\S]*?\n      \}", html)
+    assert m_math, "Could not extract renderRichText from app_template.html"
+
+    js_probe = (
+        "const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');\n"
+        + m_math.group(0) + "\n"
+        + r"""
+const sample = [
+  '【Part 1 · Prolog & Indented Code】',
+  '```prolog',
+  'extract_even_above([], _, []).',
+  'extract_even_above([H|T], Min, [H|R]) :-',
+  '    H > Min,',
+  '    0 =:= H mod 2,',
+  '    extract_even_above(T, Min, R).',
+  '```',
+  '【Part 2 · Mixed Code Identifiers & Math】',
+  'Check max_duration and in_stock flags while keeping P(c) = N_c / N_total rendered as a fraction.'
+].join('\n');
+
+const out = renderRichText(sample);
+if (!out.includes('<div class="rt-subhead">【Part 1 · Prolog &amp; Indented Code】</div>')) {
+  throw new Error('Subhead banner failed:\n' + out);
+}
+if (!out.includes('rt-code-wrap') || !out.includes('<div class="rt-code-head"><span>PROLOG</span></div>')) {
+  throw new Error('Fenced code block wrapper/header failed:\n' + out);
+}
+if (out.includes('```')) {
+  throw new Error('Raw code fence leaked:\n' + out);
+}
+if (!out.includes('    H &gt; Min,')) {
+  throw new Error('Code indentation was not preserved:\n' + out);
+}
+if (out.includes('extract<sub>') || out.includes('max<sub>') || out.includes('in<sub>') || out.includes('math-fn">max</span><sub>')) {
+  throw new Error('snake_case identifier was wrongly converted into math subscript:\n' + out);
+}
+if (out.includes('<div class="math-block">Check')) {
+  throw new Error('English prose line containing inline formula was wrongly converted into display math block:\n' + out);
+}
+if (!out.includes('math-frac') || !out.includes('N<sub>total</sub>')) {
+  throw new Error('Math formula inside mixed text failed to render:\n' + out);
+}
+console.log('CODE_SUBHEAD_PRINT_OK');
+"""
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        js_file = Path(tmpdir) / "probe_code.js"
+        js_file.write_text(js_probe, encoding="utf-8")
+        proc = subprocess.run(["node", str(js_file)], capture_output=True, text=True, encoding="utf-8")
+        assert proc.returncode == 0, f"Node code/subhead regression test failed:\n{proc.stdout}\n{proc.stderr}"
+    print("[PASS] 7/7 Fenced code blocks, snake_case safety, 【subhead】 banners & A4 print stylesheet")
+
+
+def test_analyze_study_feedback_and_tutor_ui() -> None:
+    """Verify CLI analyze-feedback, JS btoa UTF-8 sync decoding, false-confidence detection, and Tutor UI syntax."""
+    import base64
+
+    blueprint = [
+        {"type": "single_choice", "label": "选择题", "count_per_paper": 3, "points_each": 2},
+        {"type": "term_definition", "label": "名词解释", "count_per_paper": 2, "points_each": 4},
+        {"type": "subjective", "label": "主观题", "count_per_paper": 2, "points_each": 10},
+    ]
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        data_file = tmp / "course_data.json"
+        bp_file = tmp / "bp.json"
+        bp_file.write_text(json.dumps(blueprint, ensure_ascii=False), encoding="utf-8")
+        run_cli([
+            "init", "--data", str(data_file),
+            "--course", "计算机网络",
+            "--source-type", "full_plus_outline",
+            "--blueprint", str(bp_file),
+            "--target-papers", "10",
+        ])
+        for idx, ch in enumerate(make_sample_chapters()):
+            ch_file = tmp / f"ch{idx + 1}.json"
+            ch_file.write_text(json.dumps(ch, ensure_ascii=False), encoding="utf-8")
+            run_cli(["add-chapter", "--data", str(data_file), "--file", str(ch_file)])
+
+        qs = make_sample_questions(blueprint, target_papers=10)
+        q_file = tmp / "qs.json"
+        q_file.write_text(json.dumps(qs, ensure_ascii=False), encoding="utf-8")
+        run_cli(["add-questions", "--data", str(data_file), "--file", str(q_file)])
+
+        # Simulate realistic browser progress:
+        # - ch2-t1-p2 (high priority): selfMastered=True, but got q005 wrong -> false-confidence trap!
+        # - ch1-t1-p1 (high priority): selfMastered=True, 2 questions right -> fully mastered (100%)
+        # - ch1-t2-p1 (high priority): neither selfMastered nor practiced -> weakest high priority (0%)
+        browser_state = {
+            "selfMastered": {"ch1-t1-p1": True, "ch2-t1-p2": True},
+            "quizStats": {
+                "q001": {"attempts": 1, "bestScore": 1, "lastScore": 1},
+                "q002": {"attempts": 1, "bestScore": 1, "lastScore": 1},
+                "q005": {"attempts": 2, "bestScore": 0, "lastScore": 0},
+            },
+            "wrongIds": {"q005": True},
+            "examRecords": [{"date": "2026/12/27", "score": 52, "total": 100, "durationSec": 900}],
+            "weights": {"self": 40, "quiz": 60},
+            "savedPaper": {"patternName": "预测逻辑 A · 测试中文编码"},
+        }
+        sync_code = base64.b64encode(json.dumps(browser_state, ensure_ascii=False).encode("utf-8")).decode("ascii")
+        report_block = f"【FinalSolu 期末学习诊断报告】\nSYNC_CODE: {sync_code}\n"
+
+        fb = run_cli(["analyze-feedback", "--data", str(data_file), "--sync-code", report_block])
+        assert fb["ok"] is True
+        ov = fb["overall_summary"]
+        assert ov["course_name"] == "计算机网络"
+        assert ov["wrong_question_count"] == 1
+        assert ov["fully_mastered_count"] >= 1
+        trap_ids = [t["kp_id"] for t in fb["false_confidence_traps"]]
+        assert "ch2-t1-p2" in trap_ids, f"Expected ch2-t1-p2 in false_confidence_traps, got {trap_ids}"
+        weak_high_ids = [p["kp_id"] for p in fb["weakest_high_priority_points"]]
+        weak_other_ids = [p["kp_id"] for p in fb["weakest_other_points"]]
+        assert "ch2-t1-p2" in weak_high_ids, f"Expected ch2-t1-p2 in weakest_high_priority_points, got {weak_high_ids}"
+        assert "ch1-t1-p1" not in weak_high_ids, "Fully mastered high-priority point should not appear in weakest list"
+        assert "ch1-t2-p1" in weak_other_ids, f"Expected ch1-t2-p1 in weakest_other_points, got {weak_other_ids}"
+        assert fb["wrong_questions_detail"][0]["id"] == "q005"
+
+    # Also verify compiled demo HTML script syntax via `node --check` and presence of Tutor UI hooks
+    demo_html = ROOT / "dist" / "demo_计算机网络_期末复习软件.html"
+    html_text = demo_html.read_text(encoding="utf-8")
+    for token in ("__askAiPoint", "__askAiQuestion", "__exportDiagnosticForAi", "LEGACY_STORAGE_KEY", "SYNC_CODE:"):
+        assert token in html_text, f"Missing Tutor/Storage token in compiled HTML: {token}"
+    m_script = re.search(r"<script>([\s\S]*?)</script>\s*</body>", html_text)
+    assert m_script, "Could not locate main <script> block in demo HTML"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        js_path = Path(tmpdir) / "app_runtime.js"
+        js_path.write_text(m_script.group(1), encoding="utf-8")
+        chk = subprocess.run(["node", "--check", str(js_path)], capture_output=True, text=True, encoding="utf-8")
+        assert chk.returncode == 0, f"Compiled app_template.html JS syntax error:\n{chk.stderr}"
+    print("[PASS] 8/8 AI study feedback analyzer (CLI + MCP), false-confidence traps & full compiled JS syntax check")
+
+
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -747,4 +918,6 @@ if __name__ == "__main__":
     test_scan_input_folders()
     test_mcq_longest_answer_bias_audit()
     test_formula_and_svg_runtime()
+    test_code_blocks_subheads_and_print_css()
+    test_analyze_study_feedback_and_tutor_ui()
     print("\nALL TESTS PASSED SUCCESSFULLY!")

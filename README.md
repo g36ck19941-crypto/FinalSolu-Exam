@@ -50,7 +50,11 @@ Simply drop your files into the built-in folders and tell the AI to start — `s
 * **3-Level Bilingual Support**: Global switcher (`EN` / `Bilingual` / `中文`) across all text, **tables, mindmaps, flowcharts, timelines, flashcards, and Quick Cram Sheet formulas**; per-card & per-question `🌐 译` local toggle; and drag-select popover translation (offline course glossary + online fallback).
 * **Mobile-First Responsive UI & Persistent Memory**: Clean 2-row mobile header, zero horizontal overflow, fixed 4-tab bottom bar, per-tab/per-chapter scroll memory, per-filter drill position memory, in-progress mock exam recovery, `localStorage` + `window.name` fallback (for Android `content://` viewers), and **1-click Progress Sync Code** between PC and phone.
 
-### 5. Bonus Tool: Blackboard Learn Ultra PDF Batch Downloader (`v3.2`)
+### 5. Closed-Loop AI Study Tutor & Feedback Diagnostics (`analyze_study_feedback`)
+* **1-Click `🤖 Ask AI` Context Cards**: Every knowledge point card, Quick Cram item, mastery row, mock-exam question, and drill question includes a **`🤖 问AI` / `🤖 问AI这题`** button that copies a structured prompt carrying the course name, `kp_id`/`qid`, `source_ref`, your live weighted mastery score, and your answer vs. rubric.
+* **1-Click `🩺 Export Study Diagnostics for AI`**: Inside the Mastery Dashboard and Sync Modal, export a compact diagnostic summary + `SYNC_CODE`. Paste it back into Antigravity, ChatGPT, or DeepSeek — the AI calls **`analyze_study_feedback`** to cross-reference your live progress against `course_data.json`, pinpoint **False-Confidence Traps** (self-confirmed yet failing quizzes or unverified high-priority topics), rank your weakest exam highlights, tutor you 1-on-1 with fresh analogies & quick-check questions, and even **hot-update your HTML review app without wiping saved progress** (thanks to a stable `STORAGE_KEY` with automatic legacy migration).
+
+### 6. Bonus Tool: Blackboard Learn Ultra PDF Batch Downloader (`v3.2`)
 * Located in [tools/blackboard_helper.html](./tools/blackboard_helper.html) & [tools/bb_pdf_downloader.js](./tools/bb_pdf_downloader.js).
 * Designed for authenticated Blackboard Learn Ultra course pages (e.g., University of Aberdeen MyAberdeen). Features multi-course dropdown, **🎯 Pick Specific Expanded Card**, recursive folder/document traversal, default redundant WebDAV filtering, and **strict `%PDF-` binary magic-byte verification** so it never saves broken HTML preview shells.
 
@@ -82,7 +86,7 @@ FinalSolu-Exam/
 │   ├── dsh/README_DSH.md            # DeepSeek Harness setup guide
 │   └── chatgpt/                     # ChatGPT Custom GPT / Project instructions & guide
 └── tests/
-    └── test_pipeline.py             # 6-part automated test suite (CLI, MCP, Bias Audit, Formula/SVG)
+    └── test_pipeline.py             # 8-part automated test suite (CLI, MCP, Bias Audit, Formula/SVG, Tutor Feedback)
 ```
 
 ---
@@ -126,6 +130,8 @@ Move the entire `FinalSolu-Exam` folder anywhere and run `python setup.py --inst
    > *"Please use `final-exam-builder` — I've placed my materials into the `重点` and `知识点` folders. Scan them and build my final-exam review software."*
 4. **Open & Study Anywhere**:
    Double-click the generated `<Course>_期末复习软件.html` on PC, or send it to your phone and open it in your system browser (Safari / Chrome / Edge) for the native mobile bottom-tab layout. Use the **☁️ Progress** button to copy/paste your sync code across devices.
+5. **1-on-1 AI Tutoring & Hot-Updating**:
+   Stuck on a concept or wrong question? Click **`🤖 问AI`** on that card/question, or click **`🩺 复制学习诊断给 AI`** in the Mastery tab and paste it back into your AI chat. The AI analyzes your live mastery against your course syllabus, explains weak spots intuitively from scratch, and can hot-update your review HTML while preserving all saved progress.
 
 ---
 

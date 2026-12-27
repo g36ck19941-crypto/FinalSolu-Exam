@@ -1,12 +1,13 @@
 {
   "name": "finalsolu-exam",
   "displayName": "FinalSolu 期末复习软件生成器",
-  "version": "1.0.0",
-  "description": "引导 AI 将大学专业课资料加工为可离线运行、PC/手机双端自适应的可视化知识库与 10 套卷题库复习软件（含双因子加权熟练度系统），并附带阿伯丁大学/Blackboard Ultra 课程 PDF 批量下载助手，支持 Antigravity、DeepSeek Harness 与 ChatGPT。",
+  "version": "1.2.0",
+  "description": "引导 AI 将大学专业课资料加工为可离线运行、PC/手机双端自适应的可视化知识库与 10 套卷题库复习软件（含双因子加权熟练度系统与考前 AI 陪学诊断闭环），并附带阿伯丁大学/Blackboard Ultra 课程 PDF 批量下载助手，支持 Antigravity、DeepSeek Harness 与 ChatGPT。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "我把资料放进「重点」和「知识点」文件夹了，直接帮我识别并制作期末复习软件",
     "帮我把阿伯丁大学 Blackboard 课程页里的所有 PDF 批量下载下来，再做成期末复习软件",
+    "这是我从复习软件复制的学习诊断报告和进度同步码，帮我分析薄弱重点并一对一辅导",
     "检查当前课程项目的知识点覆盖率和题库进度，并打包生成复习软件"
   ]
 }

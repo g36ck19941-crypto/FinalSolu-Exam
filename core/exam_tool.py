@@ -11,11 +11,13 @@ Works seamlessly across Antigravity, DeepSeek Harness (DSH), and ChatGPT Code In
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import json
 import os
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -732,6 +734,318 @@ def op_validate_and_build(
     }
 
 
+def _decode_sync_code(raw_input: str) -> Dict[str, Any]:
+    """Decode a FinalSolu progress sync code (JS btoa(unescape(encodeURIComponent(json)))),
+    raw JSON string, or a pasted AI diagnostic block containing 'SYNC_CODE: ...'."""
+    text = (raw_input or "").strip()
+    if not text:
+        raise ValueError("sync_code is empty.")
+
+    # 1. If user pasted a full diagnostic text block, extract the SYNC_CODE token
+    m = re.search(r"(?:SYNC_CODE|进度同步码)\s*[:：]\s*([A-Za-z0-9+/=_-]{16,})", text)
+    if m:
+        text = m.group(1).strip()
+
+    # 2. Direct JSON object
+    if text.startswith("{"):
+        parsed = json.loads(text)
+        if not isinstance(parsed, dict):
+            raise ValueError("Decoded sync JSON must be an object.")
+        return parsed
+
+    # 3. Base64 decode (strip whitespace/newlines and normalize padding)
+    compact = re.sub(r"\s+", "", text)
+    pad = (-len(compact)) % 4
+    if pad:
+        compact += "=" * pad
+    try:
+        raw_bytes = base64.b64decode(compact, validate=False)
+    except Exception as exc:
+        raise ValueError(f"Invalid base64 sync_code: {exc}") from exc
+
+    # Try direct UTF-8 JSON first (standard JS btoa(unescape(encodeURIComponent(...))) produces UTF-8 bytes)
+    for decoder in (
+        lambda b: b.decode("utf-8"),
+        lambda b: urllib.parse.unquote(b.decode("latin1")),
+    ):
+        try:
+            decoded_str = decoder(raw_bytes)
+            parsed = json.loads(decoded_str)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            continue
+
+    raise ValueError("Unable to parse sync_code into a valid FinalSolu progress state JSON.")
+
+
+def op_analyze_study_feedback(
+    data_file: str,
+    sync_code: str,
+    top_k: int = 8,
+) -> Dict[str, Any]:
+    """Combine course_data.json with a student's website progress sync_code to diagnose
+    false-confidence traps, weakest high-priority points, and wrong questions for AI tutoring."""
+    path, data = _load_course(data_file)
+    state = _decode_sync_code(sync_code)
+
+    meta = data.get("meta") or {}
+    chapters = data.get("chapters") or []
+    questions = data.get("questions") or []
+
+    weights_cfg = state.get("weights") or meta.get("default_weights") or {"self": 40, "quiz": 60}
+    w_self_pct = int(weights_cfg.get("self", 40))
+    w_self = w_self_pct / 100.0
+    w_quiz = (100 - w_self_pct) / 100.0
+
+    self_mastered: Dict[str, Any] = state.get("selfMastered") or {}
+    quiz_stats: Dict[str, Any] = state.get("quizStats") or {}
+    wrong_ids_map: Dict[str, Any] = state.get("wrongIds") or {}
+    exam_records: List[Dict[str, Any]] = state.get("examRecords") or []
+
+    # Build chapter -> topic -> leaf point maps matching app_template.html
+    chapter_map: Dict[str, Dict[str, Any]] = {}
+    topic_map: Dict[str, Dict[str, Any]] = {}
+    point_info: Dict[str, Dict[str, Any]] = {}
+    all_point_ids: List[str] = []
+
+    for ch in chapters:
+        ch_id = ch.get("id", "")
+        chapter_map[ch_id] = ch
+        for tp in ch.get("topics") or []:
+            tp_id = tp.get("id", "")
+            topic_map[tp_id] = tp
+            for pt in tp.get("points") or []:
+                pt_id = pt.get("id", "")
+                is_high = (
+                    pt.get("priority") == "high"
+                    or tp.get("priority") == "high"
+                    or ch.get("priority") == "high"
+                )
+                all_point_ids.append(pt_id)
+                point_info[pt_id] = {
+                    "kp_id": pt_id,
+                    "title": pt.get("title", pt_id),
+                    "chapter_id": ch_id,
+                    "chapter_title": ch.get("title", ch_id),
+                    "topic_id": tp_id,
+                    "topic_title": tp.get("title", tp_id),
+                    "is_high": is_high,
+                    "source_ref": pt.get("source_ref", ""),
+                    "intuition": pt.get("intuition", ""),
+                    "cram_note": pt.get("cram_note", ""),
+                    "solution_method": pt.get("solution_method", ""),
+                    "exam_trap": pt.get("exam_trap", ""),
+                    "question_ids": [],
+                }
+
+    # Resolve each question's leaf kp_ids identically to app_template.html
+    q_leaf_kps: Dict[str, List[str]] = {}
+    for q in questions:
+        qid = q.get("id", "")
+        leaf_set: List[str] = []
+        seen_leaf: Set[str] = set()
+        for raw_id in q.get("kp_ids") or []:
+            if raw_id in point_info:
+                if raw_id not in seen_leaf:
+                    seen_leaf.add(raw_id)
+                    leaf_set.append(raw_id)
+            elif raw_id in topic_map:
+                for pt in topic_map[raw_id].get("points") or []:
+                    pid = pt.get("id", "")
+                    if pid in point_info and pid not in seen_leaf:
+                        seen_leaf.add(pid)
+                        leaf_set.append(pid)
+            elif raw_id in chapter_map:
+                for tp in chapter_map[raw_id].get("topics") or []:
+                    for pt in tp.get("points") or []:
+                        pid = pt.get("id", "")
+                        if pid in point_info and pid not in seen_leaf:
+                            seen_leaf.add(pid)
+                            leaf_set.append(pid)
+        q_leaf_kps[qid] = leaf_set
+        for pid in leaf_set:
+            point_info[pid]["question_ids"].append(qid)
+
+    # Compute weighted mastery per point
+    evaluated_points: List[Dict[str, Any]] = []
+    for pid in all_point_ids:
+        info = point_info[pid]
+        self_confirmed = bool(self_mastered.get(pid))
+        self_score = 100 if self_confirmed else 0
+
+        mapped_qids = info["question_ids"]
+        attempted = 0
+        score_sum = 0.0
+        wrong_qids: List[str] = []
+
+        for qid in mapped_qids:
+            rec = quiz_stats.get(qid)
+            is_wrong_flag = bool(wrong_ids_map.get(qid))
+            if isinstance(rec, dict) and (rec.get("attempts") or 0) > 0:
+                attempted += 1
+                last_sc = float(rec.get("lastScore", 0) or 0)
+                score_sum += last_sc
+                if is_wrong_flag or last_sc < 0.8:
+                    wrong_qids.append(qid)
+            elif is_wrong_flag:
+                wrong_qids.append(qid)
+
+        has_questions = len(mapped_qids) > 0
+        quiz_score = 0
+        if has_questions and attempted > 0:
+            avg_rate = score_sum / attempted
+            target_cov = min(2, len(mapped_qids))
+            cov_factor = min(1.0, attempted / target_cov)
+            quiz_score = int(round(avg_rate * cov_factor * 100))
+
+        weighted = int(round(self_score * w_self + quiz_score * w_quiz)) if has_questions else self_score
+        weighted = max(0, min(100, weighted))
+
+        evaluated_points.append({
+            "kp_id": pid,
+            "title": info["title"],
+            "chapter_id": info["chapter_id"],
+            "chapter_title": info["chapter_title"],
+            "topic_title": info["topic_title"],
+            "is_high_priority": info["is_high"],
+            "source_ref": info["source_ref"],
+            "self_confirmed": self_confirmed,
+            "quiz_score": quiz_score,
+            "weighted": weighted,
+            "is_fully_mastered": weighted >= 100,
+            "attempted_questions": attempted,
+            "total_questions": len(mapped_qids),
+            "wrong_question_ids": wrong_qids,
+            "intuition": info["intuition"],
+            "cram_note": info["cram_note"],
+            "solution_method": info["solution_method"],
+            "exam_trap": info["exam_trap"],
+        })
+
+    total_pts = len(evaluated_points)
+    overall_weighted = int(round(sum(p["weighted"] for p in evaluated_points) / total_pts)) if total_pts else 0
+    mastered_count = sum(1 for p in evaluated_points if p["is_fully_mastered"])
+    self_count = sum(1 for p in evaluated_points if p["self_confirmed"])
+
+    high_pts = [p for p in evaluated_points if p["is_high_priority"]]
+    high_weighted = int(round(sum(p["weighted"] for p in high_pts) / len(high_pts))) if high_pts else overall_weighted
+    high_mastered = sum(1 for p in high_pts if p["is_fully_mastered"])
+
+    # False-confidence traps: self-confirmed, yet has wrong answers / low quiz score / unverified high-priority
+    false_confidence_traps: List[Dict[str, Any]] = []
+    for p in evaluated_points:
+        if not p["self_confirmed"] or p["is_fully_mastered"]:
+            continue
+        reason = None
+        severity = 0
+        if p["wrong_question_ids"]:
+            reason = f"已自评背熟，但关联题中有 {len(p['wrong_question_ids'])} 道错题（刷题分 {p['quiz_score']}%）"
+            severity = 3 if p["is_high_priority"] else 2
+        elif p["attempted_questions"] > 0 and p["quiz_score"] < 70:
+            reason = f"已自评背熟，但实测刷题得分偏低（{p['quiz_score']}%）"
+            severity = 3 if p["is_high_priority"] else 2
+        elif p["is_high_priority"] and p["total_questions"] > 0 and p["attempted_questions"] == 0:
+            reason = f"重点考点已自评背熟，但尚未做过任何关联题校验（0/{p['total_questions']}题）"
+            severity = 1
+        if reason:
+            false_confidence_traps.append({
+                "kp_id": p["kp_id"],
+                "title": p["title"],
+                "chapter_title": p["chapter_title"],
+                "is_high_priority": p["is_high_priority"],
+                "source_ref": p["source_ref"],
+                "weighted": p["weighted"],
+                "quiz_score": p["quiz_score"],
+                "attempted_questions": p["attempted_questions"],
+                "total_questions": p["total_questions"],
+                "wrong_question_ids": p["wrong_question_ids"],
+                "reason": reason,
+                "severity": severity,
+                "exam_trap": p["exam_trap"],
+            })
+    false_confidence_traps.sort(key=lambda x: (-x["severity"], x["weighted"], -len(x["wrong_question_ids"])))
+
+    # Weakest high-priority & other points
+    weak_high = [p for p in high_pts if not p["is_fully_mastered"]]
+    weak_high.sort(key=lambda x: (x["weighted"], -len(x["wrong_question_ids"]), x["attempted_questions"]))
+
+    weak_other = [p for p in evaluated_points if (not p["is_high_priority"]) and (not p["is_fully_mastered"])]
+    weak_other.sort(key=lambda x: (x["weighted"], -len(x["wrong_question_ids"]), x["attempted_questions"]))
+
+    # Wrong questions details
+    wrong_q_details: List[Dict[str, Any]] = []
+    for q in questions:
+        qid = q.get("id", "")
+        rec = quiz_stats.get(qid)
+        last_sc = float(rec.get("lastScore", 0) or 0) if isinstance(rec, dict) else None
+        is_wrong = bool(wrong_ids_map.get(qid)) or (isinstance(rec, dict) and (rec.get("attempts") or 0) > 0 and last_sc is not None and last_sc < 0.8)
+        if not is_wrong:
+            continue
+        leaf_ids = q_leaf_kps.get(qid, [])
+        is_high_q = any(point_info[pid]["is_high"] for pid in leaf_ids if pid in point_info)
+        ans_val = q.get("answer", "")
+        if isinstance(ans_val, list):
+            ans_str = ", ".join(str(x) for x in ans_val)
+        else:
+            ans_str = str(ans_val)
+        wrong_q_details.append({
+            "id": qid,
+            "type": q.get("type", ""),
+            "type_label": q.get("type_label", q.get("type", "")),
+            "origin": q.get("origin", "ai_generated"),
+            "is_high_priority": is_high_q,
+            "kp_ids": leaf_ids,
+            "kp_titles": [point_info[pid]["title"] for pid in leaf_ids if pid in point_info],
+            "stem": str(q.get("stem", ""))[:260],
+            "answer": ans_str[:220],
+            "attempts": int(rec.get("attempts", 0)) if isinstance(rec, dict) else 0,
+            "last_score_pct": int(round(last_sc * 100)) if last_sc is not None else 0,
+        })
+    wrong_q_details.sort(key=lambda x: (not x["is_high_priority"], x["origin"] != "source", x["last_score_pct"]))
+
+    # Build prioritized study plan recommendations
+    plan: List[str] = []
+    if false_confidence_traps:
+        top_fc = "、".join(t["title"] for t in false_confidence_traps[:3])
+        plan.append(f"【第一优先 · 纠正假熟练】先攻克 {len(false_confidence_traps)} 个自评背熟但刷题暴露漏洞的考点（重点：{top_fc}），用形象类比重新讲透并重做关联错题。")
+    if weak_high:
+        top_wh = "、".join(p["title"] for p in weak_high[:3])
+        plan.append(f"【第二优先 · 突击大纲重点】还有 {len(weak_high)} 个重点考点未达 100% 熟练（最薄弱：{top_wh}），建议逐个由浅入深串讲 + 立刻刷对应小点题。")
+    if wrong_q_details:
+        plan.append(f"【第三优先 · 清空错题本】当前共有 {len(wrong_q_details)} 道错题，优先复盘其中的资料原题与大纲重点题，总结固定解题套路。")
+    if not plan:
+        plan.append("【考前冲刺状态极佳】所有已跟踪考点均表现稳定！建议在「练习卷」按预测出题逻辑限时模考 1-2 套保持手感。")
+
+    latest_exam = exam_records[0] if exam_records else None
+    return {
+        "ok": True,
+        "data_file": str(path),
+        "overall_summary": {
+            "course_name": meta.get("course_name", ""),
+            "school_or_region": meta.get("school_or_region", ""),
+            "weights": {"self": w_self_pct, "quiz": 100 - w_self_pct},
+            "total_points": total_pts,
+            "fully_mastered_count": mastered_count,
+            "self_confirmed_count": self_count,
+            "overall_weighted_pct": overall_weighted,
+            "high_priority_count": len(high_pts),
+            "high_priority_mastered_count": high_mastered,
+            "high_priority_weighted_pct": high_weighted,
+            "practiced_questions": len(quiz_stats),
+            "total_questions": len(questions),
+            "wrong_question_count": len(wrong_q_details),
+            "exam_attempts": len(exam_records),
+            "latest_exam": latest_exam,
+        },
+        "false_confidence_traps": false_confidence_traps[:top_k],
+        "weakest_high_priority_points": weak_high[:top_k],
+        "weakest_other_points": weak_other[:top_k],
+        "wrong_questions_detail": wrong_q_details[: max(12, top_k)],
+        "recommended_study_plan": plan,
+    }
+
+
 # =====================================================================
 # Zero-Dependency Stdio MCP Server (JSON-RPC 2.0)
 # =====================================================================
@@ -906,6 +1220,31 @@ MCP_TOOLS = [
             "required": ["data_file"],
         },
     },
+    {
+        "name": "analyze_study_feedback",
+        "description": (
+            "TUTOR MODE tool: Decode a student's progress sync code (or pasted diagnostic report from the generated HTML review app) "
+            "and cross-reference it with course_data.json (chapters, high-priority highlights, questions). "
+            "Returns exact overall & highlight mastery %, false-confidence traps (self-confirmed yet failing quizzes), "
+            "weakest high-priority points, wrong question details, and a prioritized tutoring plan."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "data_file": {"type": "string", "description": "Path to course_data.json."},
+                "sync_code": {
+                    "type": "string",
+                    "description": "The student's Base64 progress sync code, raw state JSON, or pasted diagnostic report containing 'SYNC_CODE: ...'.",
+                },
+                "top_k": {
+                    "type": "integer",
+                    "default": 8,
+                    "description": "Maximum number of weakest points / traps to return in detail (default 8).",
+                },
+            },
+            "required": ["data_file", "sync_code"],
+        },
+    },
 ]
 
 
@@ -938,6 +1277,12 @@ def _dispatch_mcp_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             data_file=args["data_file"],
             output_html=args.get("output_html"),
             allow_partial=bool(args.get("allow_partial", False)),
+        )
+    if name == "analyze_study_feedback":
+        return op_analyze_study_feedback(
+            data_file=args["data_file"],
+            sync_code=args["sync_code"],
+            top_k=int(args.get("top_k", 8)),
         )
     raise ValueError(f"Unknown tool: {name}")
 
@@ -1097,6 +1442,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_bld.add_argument("--template", default=None, help="Optional path to app_template.html")
     p_bld.add_argument("--allow-partial", action="store_true", help="Build preview HTML even if 10-paper target is incomplete")
 
+    p_fb = sub.add_parser("analyze-feedback", help="Analyze student's HTML sync code + course_data.json for AI tutoring")
+    p_fb.add_argument("--data", required=True, help="Path to course_data.json")
+    p_fb.add_argument("--sync-code", default=None, help="Base64 sync code or diagnostic text containing SYNC_CODE:")
+    p_fb.add_argument("--sync-file", default=None, help="Optional file path containing the sync code or diagnostic report")
+    p_fb.add_argument("--top-k", type=int, default=8)
+
     args = parser.parse_args(argv)
     try:
         if args.cmd == "scan-inputs":
@@ -1134,6 +1485,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 output_html=args.out,
                 template_path=args.template,
                 allow_partial=args.allow_partial,
+            )
+        elif args.cmd == "analyze-feedback":
+            sc_text = args.sync_code
+            if not sc_text and args.sync_file:
+                sc_text = Path(args.sync_file).read_text(encoding="utf-8")
+            if not sc_text:
+                raise ValueError("Provide either --sync-code or --sync-file.")
+            res = op_analyze_study_feedback(
+                data_file=args.data,
+                sync_code=sc_text,
+                top_k=args.top_k,
             )
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
