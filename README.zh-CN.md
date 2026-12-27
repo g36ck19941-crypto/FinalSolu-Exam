@@ -4,7 +4,7 @@
   <p><strong>跨平台 AI 大学专业课期末复习软件生成器（零依赖 · 离线单文件 · PC/手机双端自适应）</strong></p>
 
   <p>
-    <a href="./README.md">English</a> | <strong>简体中文</strong>
+    <a href="./README.md">English</a> | <strong>简体中文</strong> | <a href="./CHANGELOG.md">更新日志</a>
   </p>
 
   <p>
